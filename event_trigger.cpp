@@ -16,6 +16,8 @@
 #include <metavision/hal/facilities/i_trigger_in.h>
 #include <metavision/hal/facilities/i_ll_biases.h>
 
+#include <metavision/hal/device/device_discovery.h>
+
 #include "controlIO.h"
 
 using json = nlohmann::json;
@@ -181,29 +183,65 @@ void readCameraBiases(Metavision::Camera &cam) {
 // Função chamada para a leitura dois Biases da câmera de eventos:
 int loadCameraBiases(Metavision::Camera &cam) {
 
+    const auto &geometry = cam.geometry();
+    int w = geometry.get_width();
+    int h = geometry.get_height();
+
+    // Limites de biases por sensor:
+    
+    int bias_diff_on_min, bias_diff_on_max;
+    int bias_diff_off_min, bias_diff_off_max;
+    int bias_fo_min, bias_fo_max;
+    int bias_hpf_min, bias_hpf_max;
+    int bias_refr_min, bias_refr_max;
+    std::string fileName;
+
     // Os biases max e min. são definidos em https://docs.prophesee.ai/stable/hw/manuals/biases.html 
     // Os calores para a ca~mera SilkyEvCam pertencem a geração Gen3.1 VGA, assim os valores máximos e mínimo
     // são deinfidos como:
+    if (w == 640 && h == 480) {
+        const int bias_diff_default = 299; // Não alterar o valor do bias_diff, o default é 299.
     
-    const int bias_diff_default= 299; // Não alterar o valor do bias_diff, o default é 299.
+        bias_diff_on_min= bias_diff_default + 75; // O valor mínimo do bias_diff_on é bias_dif_default + 75.
+        bias_diff_on_max= bias_diff_default + 200; // O valor máximo do bias_diff_on é bias_dif_default + 200.
     
-    int bias_diff_on_min= bias_diff_default + 75; // O valor mínimo do bias_diff_on é bias_dif_default + 75.
-    int bias_diff_on_max= bias_diff_default + 200; // O valor máximo do bias_diff_on é bias_dif_default + 200.
+        bias_diff_off_min= 100; // O valor mínimo do bias_diff_off é 100.
+        bias_diff_off_max= bias_diff_default - 65; // O valor máximo do bias_diff_off é bias_dif_default -65
     
-    int bias_diff_off_min= 100; // O valor mínimo do bias_diff_off é 100.
-    int bias_diff_off_max= bias_diff_default - 65; // O valor máximo do bias_diff_off é bias_dif_default -65
+        bias_fo_min= 1250;
+        bias_fo_max= 1800;
     
-    int bias_fo_min= 1250;
-    int bias_fo_max= 1800;
-    
-    int bias_hpf_min= 900;
-    int bias_hpf_max= 1800;
+        bias_hpf_min= 900;
+        bias_hpf_max= 1800;
    
-    int bias_refr_min= 1300;
-    int bias_refr_max= 1800;
+        bias_refr_min= 1300;
+        bias_refr_max= 1800;
 
-    std::string fileName= "settings.json";
+        fileName = "settings.json";
 
+
+    } else if (w == 1280 && h == 720) {
+
+        const int bias_diff_default = 0; // Não alterar o valor do bias_diff, o default é 299.
+    
+        bias_diff_on_min= -85; // O valor mínimo do bias_diff_on é bias_dif_default + 75.
+        bias_diff_on_max= 140; // O valor máximo do bias_diff_on é bias_dif_default + 200.
+    
+        bias_diff_off_min= -35; // O valor mínimo do bias_diff_off é 100.
+        bias_diff_off_max= 190; // O valor máximo do bias_diff_off é bias_dif_default -65
+    
+        bias_fo_min= -35;
+        bias_fo_max= 55;
+    
+        bias_hpf_min= 0;
+        bias_hpf_max= 120;
+   
+        bias_refr_min= -20;
+        bias_refr_max= 235;
+
+        fileName = "settings_HD.json";
+    }
+    
     std::string path= "../";
 
     std::string fullPath = path + '/' + fileName;
@@ -330,14 +368,52 @@ int main(int argc, char *argv[]) {
     // Booleano que define se a câmera usada é HD ou VGA:    
     bool sensorHD= true;    
 
-    // 1- Instancia um objeto "camera" da classe "Metavision::camera":
-    Metavision::Camera camera;
+   Metavision::Camera camera;
+
     try {
-        camera = Metavision::Camera::from_first_available();
-        //std::cout << "Instanciado o objeto camera." << std::endl;
-    } 
-    catch (const Metavision::CameraException &e) {
-        std::cerr << "Erro ao abrir a camera: " << e.what() << std::endl;
+        // Retorna lista de seriais disponíveis
+        auto cameras_disponiveis = Metavision::Camera::list_online_sources();
+
+        if (cameras_disponiveis.empty()) {
+            std::cerr << "Nenhuma câmera encontrada!" << std::endl;
+            return 1;
+        }
+
+        // Monta uma lista para exibição:
+        std::vector<std::pair<Metavision::OnlineSourceType, std::string>> lista;
+
+        std::cout << "\nCâmeras disponíveis:" << std::endl;
+        int i = 0;
+        for (auto &[tipo, seriais] : cameras_disponiveis) {
+            for (auto &serial : seriais) {
+                std::string tipo_str = (tipo == Metavision::OnlineSourceType::USB)      ? "USB"
+                                    : (tipo == Metavision::OnlineSourceType::EMBEDDED) ? "EMBEDDED"
+                                                                                    : "REMOTE";
+                std::cout << " [" << i << "] " << tipo_str << " | Serial: " << serial << std::endl;
+                lista.push_back({tipo, serial});
+                i++;
+            }
+        }
+
+        // Escolha da câmera:
+        int escolha = 0;
+        if (lista.size() > 1) { // caso ter mais que uma opção
+            std::cout << "Escolha o número da câmera: ";
+            std::cin >> escolha;
+            if (escolha < 0 || escolha >= (int)lista.size()) {  // caso for inválido
+                std::cerr << "Escolha inválida!" << std::endl;
+                return 1;
+            }
+        } else {
+            std::cout << "Apenas uma câmera encontrada. Abrindo automaticamente." << std::endl;
+        }
+
+        // Abre pelo serial escolhido:
+        camera = Metavision::Camera::from_serial(lista[escolha].second);
+        std::cout << "Câmera aberta: " << lista[escolha].second << std::endl;
+
+    } catch (const Metavision::CameraException &e) {
+        std::cerr << "Erro ao abrir a câmera: " << e.what() << std::endl;
         return 1;
     }
 
